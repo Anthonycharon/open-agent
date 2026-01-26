@@ -1,9 +1,10 @@
-//! OCR 模块 - 使用 Windows.Media.Ocr 进行文本识别
+//! OCR 模块 - 使用 Windows.Media.Ocr 进行单词级文本识别
 //!
 //! 使用方法：
-//! ```rust
-//! use crate::ocr::perform_ocr;
-//! let text = perform_ocr("path/to/image.png")?;
+//! ```ignore
+//! use crate::ocr::{perform_ocr, find_hovered_english_word};
+//! let words = perform_ocr("path/to/image.png")?;
+//! let word = find_hovered_english_word(&words, mouse_x, mouse_y);
 //! ```
 
 #[cfg(target_os = "windows")]
@@ -18,20 +19,49 @@ use windows::{
 };
 
 // ============================================================================
+// 公开数据结构
+// ============================================================================
+
+/// OCR 单词信息，包含文本和边界框
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct OcrWordInfo {
+    /// 单词文本
+    pub text: String,
+    /// 边界框左上角 X 坐标
+    pub x: f64,
+    /// 边界框左上角 Y 坐标
+    pub y: f64,
+    /// 边界框宽度
+    pub width: f64,
+    /// 边界框高度
+    pub height: f64,
+}
+
+impl OcrWordInfo {
+    /// 判断指定点是否在边界框内
+    pub fn contains_point(&self, px: f64, py: f64) -> bool {
+        px >= self.x
+            && px <= self.x + self.width
+            && py >= self.y
+            && py <= self.y + self.height
+    }
+}
+
+// ============================================================================
 // 公开 API
 // ============================================================================
 
-/// 对指定图片执行 OCR 识别
+/// 对指定图片执行 OCR 识别，返回单词级信息
 ///
 /// # Arguments
 /// * `image_path` - 图片文件的绝对路径（支持 PNG、JPG 等格式）
 ///
 /// # Returns
-/// * `Ok(String)` - 识别出的文本，多行以换行符分隔
+/// * `Ok(Vec<OcrWordInfo>)` - 识别出的单词列表，包含位置信息
 /// * `Err(String)` - 错误信息
 #[cfg(target_os = "windows")]
-pub fn perform_ocr(image_path: &str) -> Result<String, String> {
-    log::info!("[OCR] 开始识别: {}", image_path);
+pub fn perform_ocr(image_path: &str) -> Result<Vec<OcrWordInfo>, String> {
+    log::info!("[OCR] 开始单词级识别: {}", image_path);
 
     // 验证文件存在
     if !Path::new(image_path).exists() {
@@ -45,11 +75,21 @@ pub fn perform_ocr(image_path: &str) -> Result<String, String> {
 
     // 记录结果日志
     match &result {
-        Ok(text) => {
-            let line_count = text.lines().count();
-            let char_count = text.chars().count();
-            log::info!("[OCR] 识别完成: {} 行, {} 字符", line_count, char_count);
-            log::debug!("[OCR] 识别内容: {}", text);
+        Ok(words) => {
+            log::info!("[OCR] 识别完成: {} 个单词", words.len());
+            for word in words.iter().take(5) {
+                log::debug!(
+                    "[OCR] 单词: '{}' @ ({:.1}, {:.1}) {}x{}",
+                    word.text,
+                    word.x,
+                    word.y,
+                    word.width,
+                    word.height
+                );
+            }
+            if words.len() > 5 {
+                log::debug!("[OCR] ... 还有 {} 个单词", words.len() - 5);
+            }
         }
         Err(e) => {
             log::error!("[OCR] 识别失败: {}", e);
@@ -61,8 +101,92 @@ pub fn perform_ocr(image_path: &str) -> Result<String, String> {
 
 /// 非 Windows 平台的占位实现
 #[cfg(not(target_os = "windows"))]
-pub fn perform_ocr(_image_path: &str) -> Result<String, String> {
+pub fn perform_ocr(_image_path: &str) -> Result<Vec<OcrWordInfo>, String> {
     Err("OCR 仅支持 Windows 系统".to_string())
+}
+
+/// 查找鼠标悬停位置的英文单词
+///
+/// 判断逻辑：
+/// 1. 鼠标坐标必须在某个单词的边界框内（命中判断）
+/// 2. 该单词必须是纯英文（允许 a-zA-Z、-、'）
+///
+/// # Arguments
+/// * `words` - OCR 识别出的单词列表
+/// * `mouse_x` - 鼠标相对 X 坐标
+/// * `mouse_y` - 鼠标相对 Y 坐标
+///
+/// # Returns
+/// * `Some(String)` - 命中的英文单词
+/// * `None` - 未命中任何单词，或命中的单词非英文
+pub fn find_hovered_english_word(
+    words: &[OcrWordInfo],
+    mouse_x: f64,
+    mouse_y: f64,
+) -> Option<String> {
+    log::debug!(
+        "[OCR] 查找 hover 单词，鼠标位置: ({:.1}, {:.1})",
+        mouse_x,
+        mouse_y
+    );
+
+    // 1. 查找鼠标命中的单词
+    let hovered_word = words.iter().find(|w| w.contains_point(mouse_x, mouse_y));
+
+    match hovered_word {
+        Some(word) => {
+            log::debug!(
+                "[OCR] 命中单词: '{}' @ ({:.1}, {:.1})",
+                word.text,
+                word.x,
+                word.y
+            );
+
+            // 2. 判断是否为英文单词
+            if is_english_word(&word.text) {
+                log::info!("[OCR] 识别为英文单词: '{}'", word.text);
+                Some(word.text.clone())
+            } else {
+                log::info!("[OCR] 非英文单词，跳过: '{}'", word.text);
+                None
+            }
+        }
+        None => {
+            log::debug!("[OCR] 鼠标未命中任何单词");
+            None
+        }
+    }
+}
+
+/// 判断是否为英文单词
+///
+/// 规则：
+/// - 允许：a-zA-Z、-（连字符）、'（撇号，如 don't）
+/// - 不允许：CJK、数字、其它符号
+/// - 必须至少包含一个字母
+fn is_english_word(text: &str) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+
+    let mut has_letter = false;
+
+    for ch in text.chars() {
+        match ch {
+            'a'..='z' | 'A'..='Z' => {
+                has_letter = true;
+            }
+            '-' | '\'' => {
+                // 允许连字符和撇号
+            }
+            _ => {
+                // 其他字符（数字、CJK、符号等）→ 不是英文单词
+                return false;
+            }
+        }
+    }
+
+    has_letter
 }
 
 // ============================================================================
@@ -71,7 +195,7 @@ pub fn perform_ocr(_image_path: &str) -> Result<String, String> {
 
 /// OCR 内部实现
 #[cfg(target_os = "windows")]
-fn perform_ocr_internal(image_path: &str) -> Result<String, String> {
+fn perform_ocr_internal(image_path: &str) -> Result<Vec<OcrWordInfo>, String> {
     // 将路径转换为 Windows 格式
     let path_str = image_path.replace("/", "\\");
     log::debug!("[OCR] 加载图片: {}", path_str);
@@ -90,8 +214,8 @@ fn perform_ocr_internal(image_path: &str) -> Result<String, String> {
     // 执行 OCR 识别
     let ocr_result = recognize_text(&engine, &bitmap)?;
 
-    // 提取文本
-    extract_text(&ocr_result)
+    // 提取单词级信息
+    extract_words(&ocr_result)
 }
 
 // ============================================================================
@@ -164,19 +288,44 @@ fn recognize_text(engine: &OcrEngine, bitmap: &SoftwareBitmap) -> Result<OcrResu
     wait_for_async(recognize_op)
 }
 
-/// 从 OCR 结果中提取文本
+/// 从 OCR 结果中提取单词级信息
 #[cfg(target_os = "windows")]
-fn extract_text(result: &OcrResult) -> Result<String, String> {
+fn extract_words(result: &OcrResult) -> Result<Vec<OcrWordInfo>, String> {
     let lines = result
         .Lines()
         .map_err(|e| format!("无法获取文本行: {}", e))?;
 
-    let text_parts: Vec<String> = lines
-        .into_iter()
-        .filter_map(|line| line.Text().ok().map(|t| t.to_string()))
-        .collect();
+    let mut words = Vec::new();
 
-    Ok(text_parts.join("\n"))
+    for line in lines {
+        let line_words = line.Words().map_err(|e| format!("无法获取单词: {}", e))?;
+
+        for word in line_words {
+            let text = word
+                .Text()
+                .map(|t| t.to_string())
+                .unwrap_or_default();
+
+            // 跳过空单词
+            if text.is_empty() {
+                continue;
+            }
+
+            let bounding_rect = word
+                .BoundingRect()
+                .map_err(|e| format!("无法获取边界框: {}", e))?;
+
+            words.push(OcrWordInfo {
+                text,
+                x: bounding_rect.X as f64,
+                y: bounding_rect.Y as f64,
+                width: bounding_rect.Width as f64,
+                height: bounding_rect.Height as f64,
+            });
+        }
+    }
+
+    Ok(words)
 }
 
 // ============================================================================
@@ -225,8 +374,106 @@ where
 
 #[cfg(test)]
 mod tests {
-    #[allow(unused_imports)]
     use super::*;
+
+    #[test]
+    fn test_contains_point() {
+        let word = OcrWordInfo {
+            text: "test".to_string(),
+            x: 10.0,
+            y: 20.0,
+            width: 100.0,
+            height: 50.0,
+        };
+        // 在框内
+        assert!(word.contains_point(50.0, 40.0));
+        // 在边界上
+        assert!(word.contains_point(10.0, 20.0));
+        assert!(word.contains_point(110.0, 70.0));
+        // 在框外
+        assert!(!word.contains_point(5.0, 40.0));
+        assert!(!word.contains_point(50.0, 15.0));
+    }
+
+    #[test]
+    fn test_is_english_word() {
+        // 纯英文
+        assert!(is_english_word("hello"));
+        assert!(is_english_word("Hello"));
+        assert!(is_english_word("WORLD"));
+
+        // 带连字符
+        assert!(is_english_word("well-known"));
+        assert!(is_english_word("state-of-the-art"));
+
+        // 带撇号
+        assert!(is_english_word("don't"));
+        assert!(is_english_word("it's"));
+        assert!(is_english_word("I'm"));
+
+        // 非英文 - 数字
+        assert!(!is_english_word("123"));
+        assert!(!is_english_word("hello123"));
+        assert!(!is_english_word("123hello"));
+
+        // 非英文 - 中文
+        assert!(!is_english_word("你好"));
+        assert!(!is_english_word("hello你好"));
+
+        // 非英文 - 其他符号
+        assert!(!is_english_word("hello!"));
+        assert!(!is_english_word("hello@world"));
+
+        // 边界情况
+        assert!(!is_english_word(""));
+        assert!(!is_english_word("-"));
+        assert!(!is_english_word("'"));
+        assert!(!is_english_word("-'-"));
+    }
+
+    #[test]
+    fn test_find_hovered_english_word() {
+        let words = vec![
+            OcrWordInfo {
+                text: "hello".to_string(),
+                x: 0.0,
+                y: 0.0,
+                width: 50.0,
+                height: 20.0,
+            },
+            OcrWordInfo {
+                text: "你好".to_string(),
+                x: 60.0,
+                y: 0.0,
+                width: 40.0,
+                height: 20.0,
+            },
+            OcrWordInfo {
+                text: "world".to_string(),
+                x: 110.0,
+                y: 0.0,
+                width: 50.0,
+                height: 20.0,
+            },
+        ];
+
+        // 命中英文单词
+        assert_eq!(
+            find_hovered_english_word(&words, 25.0, 10.0),
+            Some("hello".to_string())
+        );
+        assert_eq!(
+            find_hovered_english_word(&words, 130.0, 10.0),
+            Some("world".to_string())
+        );
+
+        // 命中非英文单词 → None
+        assert_eq!(find_hovered_english_word(&words, 75.0, 10.0), None);
+
+        // 未命中任何单词 → None
+        assert_eq!(find_hovered_english_word(&words, 55.0, 10.0), None);
+        assert_eq!(find_hovered_english_word(&words, 25.0, 30.0), None);
+    }
 
     #[test]
     #[cfg(target_os = "windows")]

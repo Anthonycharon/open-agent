@@ -4,12 +4,30 @@ import './index.css'
 import App from './App.tsx'
 import ScreenshotPreview from './ScreenshotPreview.tsx'
 
-const path = window.location.pathname;
+// 获取完整 URL 用于调试
+const fullUrl = window.location.href;
+const pathname = window.location.pathname;
+const search = window.location.search;
+
+console.log('[Router] 完整 URL:', fullUrl);
+console.log('[Router] pathname:', pathname);
+console.log('[Router] search:', search);
+
+// 判断是否是 screenshot-preview 路由
+// 同时检查 pathname 和 URL 中是否包含 screenshot-preview
+const isScreenshotPreview =
+  pathname === '/screenshot-preview' ||
+  pathname.includes('screenshot-preview') ||
+  fullUrl.includes('screenshot-preview');
+
+console.log('[Router] isScreenshotPreview:', isScreenshotPreview);
 
 function Router() {
-  if (path === '/screenshot-preview') {
+  if (isScreenshotPreview) {
+    console.log('[Router] 渲染 ScreenshotPreview');
     return <ScreenshotPreview />;
   }
+  console.log('[Router] 渲染 App');
   return <App />;
 }
 

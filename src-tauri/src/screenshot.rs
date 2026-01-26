@@ -1,7 +1,7 @@
 //! 截图模块 - 实现屏幕区域捕获功能
 //!
 //! 使用方法：
-//! ```rust
+//! ```ignore
 //! use crate::screenshot::take_screenshot;
 //! let result = take_screenshot()?;
 //! println!("截图保存至: {}", result.path);
@@ -21,22 +21,30 @@ use windows::Win32::Foundation::POINT;
 #[cfg(target_os = "windows")]
 use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
-/// 默认截图宽度
+/// 默认截图宽度（小区域用于单词级OCR）
 #[cfg(target_os = "windows")]
-const CAPTURE_WIDTH: u32 = 600;
+const CAPTURE_WIDTH: u32 = 200;
 
-/// 默认截图高度
+/// 默认截图高度（小区域用于单词级OCR）
 #[cfg(target_os = "windows")]
-const CAPTURE_HEIGHT: u32 = 400;
+const CAPTURE_HEIGHT: u32 = 150;
 
-/// 截图结果，包含图片路径、尺寸和 OCR 识别文本
+/// 截图结果，包含图片路径、尺寸、鼠标坐标和最近单词
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ScreenshotResult {
     pub path: String,
     pub width: u32,
     pub height: u32,
-    /// OCR 识别出的文本，如果识别失败则为空字符串
-    pub ocr_text: String,
+    /// 鼠标在截图内的相对 X 坐标
+    pub mouse_rel_x: f64,
+    /// 鼠标在截图内的相对 Y 坐标
+    pub mouse_rel_y: f64,
+    /// 鼠标屏幕绝对 X 坐标
+    pub mouse_screen_x: i32,
+    /// 鼠标屏幕绝对 Y 坐标
+    pub mouse_screen_y: i32,
+    /// 最近单词（由调用方填充）
+    pub nearest_word: String,
 }
 
 // ============================================================================
@@ -45,7 +53,7 @@ pub struct ScreenshotResult {
 
 /// 执行截图：获取鼠标位置周围的屏幕区域
 ///
-/// 截图区域为 600x400 像素，以鼠标当前位置为中心
+/// 截图区域为 200x150 像素，以鼠标当前位置为中心
 #[cfg(target_os = "windows")]
 pub fn take_screenshot() -> Result<ScreenshotResult, String> {
     log::info!("[截图] 开始截图...");
@@ -72,6 +80,15 @@ pub fn take_screenshot() -> Result<ScreenshotResult, String> {
     // 保存到临时文件
     let path = save_to_temp(&image)?;
 
+    // 计算鼠标在截图内的相对坐标
+    let mouse_rel_x = (mouse_x - capture_rect.x) as f64;
+    let mouse_rel_y = (mouse_y - capture_rect.y) as f64;
+    log::debug!(
+        "[截图] 鼠标相对坐标: ({:.1}, {:.1})",
+        mouse_rel_x,
+        mouse_rel_y
+    );
+
     let elapsed = start_time.elapsed();
     log::info!("[截图] 截图完成, 耗时: {:?}", elapsed);
 
@@ -79,7 +96,11 @@ pub fn take_screenshot() -> Result<ScreenshotResult, String> {
         path: path.to_string_lossy().to_string(),
         width: image.width(),
         height: image.height(),
-        ocr_text: String::new(), // OCR 在调用方执行
+        mouse_rel_x,
+        mouse_rel_y,
+        mouse_screen_x: mouse_x,
+        mouse_screen_y: mouse_y,
+        nearest_word: String::new(), // 由调用方填充
     })
 }
 
