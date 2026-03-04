@@ -25,6 +25,27 @@ tauri = { version = "2.9.5", features = ["protocol-asset"] }
 tauri-plugin-log = "2"
 tauri-plugin-global-shortcut = "2"
 
+# AI 模型调用
+reqwest = { version = "0.11", features = ["json", "rustls-tls"] }
+tokio = { version = "1", features = ["full"] }
+
+# 浏览器自动化
+headless_chrome = "1.0"
+
+# 文件搜索与整理
+walkdir = "2.4"
+regex = "1.10"
+sha2 = "0.10"
+
+# 配置管理
+toml = "0.8"
+
+# 其他工具
+uuid = { version = "1.6", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+anyhow = "1.0"
+dirs = "5.0"
+
 [target.'cfg(target_os = "windows")'.dependencies]
 screenshots = "0.8"
 tempfile = "3"
@@ -39,4 +60,6 @@ windows = { version = "0.58", features = [
     "Storage_Streams",
     "Foundation",
     "Foundation_Collections",
+    # 凭证管理
+    "Win32_Security_Credentials",
 ] }

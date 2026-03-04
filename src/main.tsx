@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App.tsx'
 import ScreenshotPreview from './ScreenshotPreview.tsx'
+import AgentPanel from './pages/AgentPanel.tsx'
 
 // 获取完整 URL 用于调试
 const fullUrl = window.location.href;
@@ -20,12 +21,23 @@ const isScreenshotPreview =
   pathname.includes('screenshot-preview') ||
   fullUrl.includes('screenshot-preview');
 
+// 判断是否是 agent-panel 路由
+const isAgentPanel =
+  pathname === '/agent-panel' ||
+  pathname.includes('agent-panel') ||
+  fullUrl.includes('agent-panel');
+
 console.log('[Router] isScreenshotPreview:', isScreenshotPreview);
+console.log('[Router] isAgentPanel:', isAgentPanel);
 
 function Router() {
   if (isScreenshotPreview) {
     console.log('[Router] 渲染 ScreenshotPreview');
     return <ScreenshotPreview />;
+  }
+  if (isAgentPanel) {
+    console.log('[Router] 渲染 AgentPanel');
+    return <AgentPanel />;
   }
   console.log('[Router] 渲染 App');
   return <App />;

@@ -4,14 +4,31 @@
 //! - 全局 F4 快捷键触发截图
 //! - 截图后自动执行单词级 OCR 识别
 //! - 在 tooltip 浮窗显示鼠标悬停的英文单词
+//! - AI Agent 个人助理功能
 
 mod ocr;
 mod screenshot;
+mod agent;
+mod infrastructure;
+mod modules;
+mod utils;
 
 use screenshot::ScreenshotResult;
+use std::sync::Arc;
 
 #[cfg(target_os = "windows")]
 use tauri::Manager;
+
+// ============================================================================
+// Agent 状态管理
+// ============================================================================
+
+/// Agent 全局状态
+struct AgentState {
+    config: infrastructure::config::AppConfig,
+    executor: Arc<agent::executor::TaskExecutor>,
+}
+
 
 // ============================================================================
 // Tauri 命令
@@ -28,6 +45,71 @@ fn take_screenshot() -> Result<ScreenshotResult, String> {
 fn cleanup_screenshot(path: String) -> Result<(), String> {
     screenshot::cleanup_screenshot(&path)
 }
+
+/// 执行 Agent 任务
+#[tauri::command]
+async fn execute_agent_task(
+    input: String,
+    state: tauri::State<'_, AgentState>,
+) -> Result<agent::types::TaskResult, String> {
+    use agent::types::{Task, TaskStatus};
+    use chrono::Utc;
+
+    let task = Task {
+        id: uuid::Uuid::new_v4().to_string(),
+        input: input.clone(),
+        intent: None,
+        status: TaskStatus::Pending,
+        created_at: Utc::now().timestamp(),
+    };
+
+    state
+        .executor
+        .execute_with_confirmation(task)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// 获取 Agent 配置
+#[tauri::command]
+async fn get_agent_config(
+    state: tauri::State<'_, AgentState>,
+) -> Result<infrastructure::config::AppConfig, String> {
+    Ok(state.config.clone())
+}
+
+/// 更新 Agent 配置
+#[tauri::command]
+async fn update_agent_config(
+    config: infrastructure::config::AppConfig,
+    _state: tauri::State<'_, AgentState>,
+) -> Result<(), String> {
+    config.save().map_err(|e| e.to_string())?;
+    // TODO: 重新加载配置
+    Ok(())
+}
+
+/// 存储凭证
+#[tauri::command]
+async fn store_credential_cmd(
+    service: String,
+    username: String,
+    password: String,
+) -> Result<(), String> {
+    infrastructure::credential::store_credential(&service, &username, &password)
+        .map_err(|e| e.to_string())
+}
+
+/// 读取凭证
+#[tauri::command]
+async fn retrieve_credential_cmd(
+    service: String,
+    username: String,
+) -> Result<String, String> {
+    infrastructure::credential::retrieve_credential(&service, &username)
+        .map_err(|e| e.to_string())
+}
+
 
 // ============================================================================
 // 应用入口
@@ -51,7 +133,15 @@ pub fn run() {
 
     builder
         .setup(setup_app)
-        .invoke_handler(tauri::generate_handler![take_screenshot, cleanup_screenshot])
+        .invoke_handler(tauri::generate_handler![
+            take_screenshot,
+            cleanup_screenshot,
+            execute_agent_task,
+            get_agent_config,
+            update_agent_config,
+            store_credential_cmd,
+            retrieve_credential_cmd,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
@@ -71,23 +161,69 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         )?;
     }
 
-    // Windows 平台：注册 F4 快捷键
+    // 初始化 Agent 状态
+    init_agent_state(app)?;
+
+    // Windows 平台：注册 F4 和 F5 快捷键
     #[cfg(target_os = "windows")]
     {
-        register_f4_shortcut(app)?;
+        register_shortcuts(app)?;
     }
 
     Ok(())
 }
 
-/// 注册 F4 全局快捷键
+/// 初始化 Agent 状态
+fn init_agent_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    use infrastructure::ai_client::AIClient;
+    use infrastructure::config::AppConfig;
+    use agent::dispatcher::AgentDispatcher;
+    use agent::executor::TaskExecutor;
+
+    // 加载配置
+    let config = AppConfig::load()?;
+    log::info!("[初始化] 配置加载成功");
+
+    // 从凭证管理器读取 API Key（如果存在）
+    let api_key = infrastructure::credential::retrieve_credential("openai", "api_key")
+        .unwrap_or_else(|_| {
+            log::warn!("[初始化] 未找到 API Key，请在设置中配置");
+            String::new()
+        });
+
+    // 创建 AI 客户端
+    let ai_client = Arc::new(AIClient::new(config.ai_model.clone(), api_key)?);
+    log::info!("[初始化] AI 客户端创建成功");
+
+    // 创建调度器和执行器
+    let dispatcher = Arc::new(AgentDispatcher::new(ai_client));
+    let executor = Arc::new(TaskExecutor::new(dispatcher));
+
+    // 保存到应用状态
+    app.manage(AgentState {
+        config,
+        executor,
+    });
+
+    log::info!("[初始化] Agent 状态初始化完成");
+    Ok(())
+}
+
+
+/// 注册全局快捷键（F4 和 F5）
 #[cfg(target_os = "windows")]
-fn register_f4_shortcut(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+fn register_shortcuts(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Shortcut};
 
-    let shortcut = Shortcut::new(None, Code::F4);
-    app.global_shortcut().register(shortcut)?;
-    log::info!("[快捷键] F4 快捷键已注册");
+    // 注册 F4 快捷键（截图 OCR）
+    let f4_shortcut = Shortcut::new(None, Code::F4);
+    app.global_shortcut().register(f4_shortcut)?;
+    log::info!("[快捷键] F4 快捷键已注册（截图 OCR）");
+
+    // 注册 F5 快捷键（Agent 面板）
+    let f5_shortcut = Shortcut::new(None, Code::F5);
+    app.global_shortcut().register(f5_shortcut)?;
+    log::info!("[快捷键] F5 快捷键已注册（Agent 面板）");
 
     Ok(())
 }
@@ -99,13 +235,29 @@ fn register_f4_shortcut(app: &mut tauri::App) -> Result<(), Box<dyn std::error::
 /// 构建全局快捷键插件
 #[cfg(target_os = "windows")]
 fn build_shortcut_plugin() -> impl tauri::plugin::Plugin<tauri::Wry> {
+    use tauri_plugin_global_shortcut::Code;
+
     tauri_plugin_global_shortcut::Builder::new()
-        .with_handler(|app, _shortcut, event| {
+        .with_handler(|app, shortcut, event| {
             if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
                 let handle = app.clone();
+                let key_code = shortcut.key;
+
                 tauri::async_runtime::spawn(async move {
-                    if let Err(e) = trigger_screenshot(&handle).await {
-                        log::error!("[快捷键] 截图失败: {}", e);
+                    match key_code {
+                        Code::F4 => {
+                            // F4: 截图 OCR
+                            if let Err(e) = trigger_screenshot(&handle).await {
+                                log::error!("[快捷键] 截图失败: {}", e);
+                            }
+                        }
+                        Code::F5 => {
+                            // F5: Agent 面板
+                            if let Err(e) = trigger_agent_panel(&handle).await {
+                                log::error!("[快捷键] 打开 Agent 面板失败: {}", e);
+                            }
+                        }
+                        _ => {}
                     }
                 });
             }
@@ -242,3 +394,43 @@ fn show_preview_window(app: &tauri::AppHandle, result: &ScreenshotResult) -> Res
     log::info!("[触发] tooltip 浮窗已创建");
     Ok(())
 }
+
+/// 触发 Agent 面板
+#[cfg(target_os = "windows")]
+async fn trigger_agent_panel(app: &tauri::AppHandle) -> Result<(), String> {
+    log::info!("[触发] F5 快捷键按下，打开 Agent 面板");
+
+    // 检查窗口是否已存在
+    if let Some(window) = app.get_webview_window("agent-panel") {
+        // 如果窗口已存在，显示并聚焦
+        window.show().map_err(|e| e.to_string())?;
+        window.set_focus().map_err(|e| e.to_string())?;
+        log::info!("[触发] Agent 面板已存在，显示并聚焦");
+        return Ok(());
+    }
+
+    // 创建新窗口
+    let dev_url = "http://localhost:5173";
+    let full_url = format!("{}/agent-panel", dev_url);
+
+    let _window = tauri::WebviewWindowBuilder::new(
+        app,
+        "agent-panel",
+        tauri::WebviewUrl::External(full_url.parse().unwrap()),
+    )
+    .title("个人助理 Agent")
+    .inner_size(800.0, 600.0)
+    .center()
+    .decorations(true)
+    .resizable(true)
+    .focused(true)
+    .build()
+    .map_err(|e| {
+        log::error!("[触发] 创建 Agent 面板失败: {}", e);
+        format!("Failed to create agent panel: {}", e)
+    })?;
+
+    log::info!("[触发] Agent 面板已创建");
+    Ok(())
+}
+
