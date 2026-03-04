@@ -1,0 +1,89 @@
+.result-table-container {
+  overflow-x: auto;
+  margin: 12px 0;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.result-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.result-table thead {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.result-table th {
+  padding: 10px 12px;
+  text-align: left;
+  font-weight: 600;
+  border-bottom: 2px solid rgba(255, 255, 255, 0.2);
+}
+
+.result-table td {
+  padding: 8px 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.result-table tbody tr:hover {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.result-card {
+  margin: 12px 0;
+  padding: 16px;
+  background: rgba(255, 255, 255, 0.05);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.result-card-item {
+  display: flex;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.result-card-key {
+  font-weight: 600;
+  min-width: 120px;
+  opacity: 0.8;
+}
+
+.result-card-value {
+  flex: 1;
+  word-break: break-word;
+}
+
+.result-list {
+  margin: 12px 0;
+  padding-left: 20px;
+  list-style: none;
+}
+
+.result-list-item {
+  padding: 6px 0;
+  font-size: 13px;
+  position: relative;
+}
+
+.result-list-item::before {
+  content: '•';
+  position: absolute;
+  left: -15px;
+  opacity: 0.6;
+}
+
+.result-json {
+  margin: 12px 0;
+  padding: 12px;
+  background: rgba(0, 0, 0, 0.2);
+  border-radius: 8px;
+  font-size: 12px;
+  font-family: 'Consolas', 'Monaco', monospace;
+  overflow-x: auto;
+  line-height: 1.5;
+}
