@@ -33,6 +33,7 @@ interface SettingsPanelProps {
 function SettingsPanel({ onClose }: SettingsPanelProps) {
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [apiKey, setApiKey] = useState('');
+  const [showApiKey, setShowApiKey] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState('');
@@ -110,12 +111,13 @@ function SettingsPanel({ onClose }: SettingsPanelProps) {
 
   return (
     <div className="settings-panel">
-      <div className="settings-header">
-        <h2>⚙️ 设置</h2>
-        <button className="close-btn" onClick={onClose}>✕</button>
-      </div>
+      <div className="settings-container">
+        <div className="settings-header">
+          <h2>⚙️ 设置</h2>
+          <button className="close-btn" onClick={onClose}>✕</button>
+        </div>
 
-      <div className="settings-content">
+        <div className="settings-content">
         {/* AI 模型配置 */}
         <section className="settings-section">
           <h3>🤖 AI 模型配置</h3>
@@ -136,12 +138,22 @@ function SettingsPanel({ onClose }: SettingsPanelProps) {
 
           <div className="form-group">
             <label>API Key</label>
-            <input
-              type="password"
-              value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
-              placeholder="sk-..."
-            />
+            <div className="input-with-icon">
+              <input
+                type={showApiKey ? "text" : "password"}
+                value={apiKey}
+                onChange={(e) => setApiKey(e.target.value)}
+                placeholder="sk-..."
+              />
+              <button
+                type="button"
+                className="toggle-visibility-btn"
+                onClick={() => setShowApiKey(!showApiKey)}
+                title={showApiKey ? "隐藏" : "显示"}
+              >
+                {showApiKey ? '👁️' : '👁️‍🗨️'}
+              </button>
+            </div>
             <span className="form-hint">API 密钥（安全存储在 Windows 凭证管理器）</span>
           </div>
 
@@ -261,19 +273,20 @@ function SettingsPanel({ onClose }: SettingsPanelProps) {
             <label htmlFor="organizer-enabled">桌面整理</label>
           </div>
         </section>
-      </div>
-
-      {message && (
-        <div className={`settings-message ${message.startsWith('✅') ? 'success' : 'error'}`}>
-          {message}
         </div>
-      )}
 
-      <div className="settings-footer">
-        <button className="btn-secondary" onClick={onClose}>取消</button>
-        <button className="btn-primary" onClick={handleSave} disabled={saving}>
-          {saving ? '保存中...' : '保存'}
-        </button>
+        {message && (
+          <div className={`settings-message ${message.startsWith('✅') ? 'success' : 'error'}`}>
+            {message}
+          </div>
+        )}
+
+        <div className="settings-footer">
+          <button className="btn-secondary" onClick={onClose}>取消</button>
+          <button className="btn-primary" onClick={handleSave} disabled={saving}>
+            {saving ? '保存中...' : '保存'}
+          </button>
+        </div>
       </div>
     </div>
   );

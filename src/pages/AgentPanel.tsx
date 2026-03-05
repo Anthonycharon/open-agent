@@ -123,7 +123,7 @@ function AgentPanel() {
   return (
     <div className={`agent-panel theme-${theme}`}>
       <div className="agent-header">
-        <h1>🤖 个人助理 Agent</h1>
+        <h1>🤖 OpenAgent</h1>
         <div className="header-actions">
           <button
             className="settings-btn"
