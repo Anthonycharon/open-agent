@@ -14,7 +14,7 @@ mod modules;
 mod utils;
 
 use screenshot::ScreenshotResult;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 #[cfg(target_os = "windows")]
 use tauri::Manager;
@@ -25,8 +25,8 @@ use tauri::Manager;
 
 /// Agent 全局状态
 struct AgentState {
-    config: infrastructure::config::AppConfig,
-    executor: Arc<agent::executor::TaskExecutor>,
+    config: Arc<Mutex<infrastructure::config::AppConfig>>,
+    executor: Arc<Mutex<Arc<agent::executor::TaskExecutor>>>,
 }
 
 
@@ -63,8 +63,13 @@ async fn execute_agent_task(
         created_at: Utc::now().timestamp(),
     };
 
-    state
-        .executor
+    // 获取 executor 的克隆，避免跨 await 持有锁
+    let executor = {
+        let guard = state.executor.lock().map_err(|e| e.to_string())?;
+        Arc::clone(&*guard)
+    };
+
+    executor
         .execute_with_confirmation(task)
         .await
         .map_err(|e| e.to_string())
@@ -75,17 +80,53 @@ async fn execute_agent_task(
 async fn get_agent_config(
     state: tauri::State<'_, AgentState>,
 ) -> Result<infrastructure::config::AppConfig, String> {
-    Ok(state.config.clone())
+    let config = state.config.lock().map_err(|e| e.to_string())?;
+    Ok(config.clone())
 }
 
 /// 更新 Agent 配置
 #[tauri::command]
 async fn update_agent_config(
     config: infrastructure::config::AppConfig,
-    _state: tauri::State<'_, AgentState>,
+    state: tauri::State<'_, AgentState>,
 ) -> Result<(), String> {
+    use infrastructure::ai_client::AIClient;
+    use agent::dispatcher::AgentDispatcher;
+    use agent::executor::TaskExecutor;
+
+    // 保存到文件
     config.save().map_err(|e| e.to_string())?;
-    // TODO: 重新加载配置
+    log::info!("[配置] 配置已保存到文件");
+
+    // 从凭证管理器读取 API Key
+    let api_key = infrastructure::credential::retrieve_credential("openai", "api_key")
+        .map_err(|e| format!("读取 API Key 失败: {}", e))?;
+
+    // 重新创建 AI 客户端（使用新配置）
+    let ai_client = Arc::new(
+        AIClient::new(config.ai_model.clone(), api_key)
+            .map_err(|e| format!("创建 AI 客户端失败: {}", e))?
+    );
+    log::info!("[配置] AI 客户端已使用新配置重新创建");
+
+    // 重新创建调度器和执行器
+    let dispatcher = Arc::new(AgentDispatcher::new(ai_client));
+    let new_executor = Arc::new(TaskExecutor::new(dispatcher));
+    log::info!("[配置] 调度器和执行器已重新创建");
+
+    // 更新内存中的配置
+    {
+        let mut state_config = state.config.lock().map_err(|e| e.to_string())?;
+        *state_config = config;
+    }
+
+    // 更新执行器
+    {
+        let mut state_executor = state.executor.lock().map_err(|e| e.to_string())?;
+        *state_executor = new_executor;
+    }
+
+    log::info!("[配置] 配置热更新完成，无需重启应用");
     Ok(())
 }
 
@@ -98,6 +139,47 @@ async fn store_credential_cmd(
 ) -> Result<(), String> {
     infrastructure::credential::store_credential(&service, &username, &password)
         .map_err(|e| e.to_string())
+}
+
+/// 使用 Exa 进行网络搜索
+#[tauri::command]
+async fn web_search_with_exa(query: String, num_results: Option<u32>) -> Result<String, String> {
+    use serde_json::json;
+    
+    let api_key = std::env::var("EXA_API_KEY")
+        .map_err(|_| "未配置 EXA_API_KEY 环境变量。请设置后重启应用。".to_string())?;
+    
+    let max_results = num_results.unwrap_or(8).min(20);
+    
+    let client = reqwest::Client::new();
+    let response = client
+        .post("https://api.exa.ai/search")
+        .header("Content-Type", "application/json")
+        .header("x-api-key", &api_key)
+        .json(&json!({
+            "query": query,
+            "numResults": max_results,
+            "type": "auto",
+            "contents": {
+                "text": {
+                    "maxCharacters": 500
+                }
+            }
+        }))
+        .send()
+        .await
+        .map_err(|e| format!("Exa API 请求失败: {}", e))?;
+    
+    if !response.status().is_success() {
+        let status = response.status();
+        let error_text = response.text().await.unwrap_or_default();
+        return Err(format!("Exa API 返回错误 [{}]: {}", status, error_text));
+    }
+    
+    let result_text = response.text().await
+        .map_err(|e| format!("读取响应失败: {}", e))?;
+    
+    Ok(result_text)
 }
 
 /// 读取凭证
@@ -141,6 +223,7 @@ pub fn run() {
             update_agent_config,
             store_credential_cmd,
             retrieve_credential_cmd,
+            web_search_with_exa,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -201,8 +284,8 @@ fn init_agent_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
 
     // 保存到应用状态
     app.manage(AgentState {
-        config,
-        executor,
+        config: Arc::new(Mutex::new(config)),
+        executor: Arc::new(Mutex::new(executor)),
     });
 
     log::info!("[初始化] Agent 状态初始化完成");
@@ -395,42 +478,30 @@ fn show_preview_window(app: &tauri::AppHandle, result: &ScreenshotResult) -> Res
     Ok(())
 }
 
-/// 触发 Agent 面板
+/// 触发 Agent 面板（切换主窗口显示/隐藏）
 #[cfg(target_os = "windows")]
 async fn trigger_agent_panel(app: &tauri::AppHandle) -> Result<(), String> {
-    log::info!("[触发] F5 快捷键按下，打开 Agent 面板");
+    log::info!("[触发] F5 快捷键按下，切换 Agent 面板");
 
-    // 检查窗口是否已存在
-    if let Some(window) = app.get_webview_window("agent-panel") {
-        // 如果窗口已存在，显示并聚焦
-        window.show().map_err(|e| e.to_string())?;
-        window.set_focus().map_err(|e| e.to_string())?;
-        log::info!("[触发] Agent 面板已存在，显示并聚焦");
+    // 获取主窗口
+    if let Some(window) = app.get_webview_window("main") {
+        // 检查窗口是否可见
+        let is_visible = window.is_visible().map_err(|e| e.to_string())?;
+
+        if is_visible {
+            // 如果可见，则隐藏
+            window.hide().map_err(|e| e.to_string())?;
+            log::info!("[触发] Agent 面板已隐藏");
+        } else {
+            // 如果隐藏，则显示并聚焦
+            window.show().map_err(|e| e.to_string())?;
+            window.set_focus().map_err(|e| e.to_string())?;
+            log::info!("[触发] Agent 面板已显示");
+        }
+
         return Ok(());
     }
 
-    // 创建新窗口
-    let dev_url = "http://localhost:5173";
-    let full_url = format!("{}/agent-panel", dev_url);
-
-    let _window = tauri::WebviewWindowBuilder::new(
-        app,
-        "agent-panel",
-        tauri::WebviewUrl::External(full_url.parse().unwrap()),
-    )
-    .title("个人助理 Agent")
-    .inner_size(800.0, 600.0)
-    .center()
-    .decorations(true)
-    .resizable(true)
-    .focused(true)
-    .build()
-    .map_err(|e| {
-        log::error!("[触发] 创建 Agent 面板失败: {}", e);
-        format!("Failed to create agent panel: {}", e)
-    })?;
-
-    log::info!("[触发] Agent 面板已创建");
-    Ok(())
+    Err("主窗口不存在".to_string())
 }
 

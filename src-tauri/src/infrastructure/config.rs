@@ -14,9 +14,10 @@ pub struct AppConfig {
 /// AI 模型配置
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AIModelConfig {
-    pub api_endpoint: String,
+    pub base_url: String,
     pub model_name: String,
-    pub timeout_secs: u64,
+    pub temperature: f32,
+    pub max_tokens: u32,
 }
 
 /// 快捷键配置
@@ -38,9 +39,10 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             ai_model: AIModelConfig {
-                api_endpoint: "https://api.openai.com/v1".to_string(),
+                base_url: "https://api.openai.com/v1".to_string(),
                 model_name: "gpt-4".to_string(),
-                timeout_secs: 30,
+                temperature: 0.7,
+                max_tokens: 2000,
             },
             shortcuts: ShortcutConfig {
                 screenshot_ocr: "F4".to_string(),
