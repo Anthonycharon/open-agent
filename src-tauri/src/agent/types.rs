@@ -1,6 +1,5 @@
 use serde::{Deserialize, Serialize};
 
-/// 模块类型枚举
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "lowercase")]
 pub enum ModuleType {
@@ -8,6 +7,7 @@ pub enum ModuleType {
     Search,
     Organizer,
     OCR,
+    Chat,
 }
 
 /// AI 解析的用户意图

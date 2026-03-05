@@ -17,7 +17,7 @@ impl AIClient {
     /// 创建新的 AI 客户端
     pub fn new(config: AIModelConfig, api_key: String) -> Result<Self> {
         let client = Client::builder()
-            .timeout(Duration::from_secs(config.timeout_secs))
+            .timeout(Duration::from_secs(30))
             .build()
             .context("创建 HTTP 客户端失败")?;
 
@@ -30,7 +30,7 @@ impl AIClient {
 
     /// 调用 Chat API
     pub async fn chat(&self, messages: Vec<Message>) -> Result<String> {
-        let url = format!("{}/chat/completions", self.config.api_endpoint);
+        let url = format!("{}/chat/completions", self.config.base_url);
 
         let response = self
             .client
@@ -40,6 +40,8 @@ impl AIClient {
             .json(&json!({
                 "model": self.config.model_name,
                 "messages": messages,
+                "temperature": self.config.temperature,
+                "max_tokens": self.config.max_tokens,
             }))
             .send()
             .await
@@ -66,28 +68,49 @@ impl AIClient {
 
     /// 解析用户意图
     pub async fn parse_intent(&self, user_input: &str) -> Result<Intent> {
-        let system_prompt = r#"你是一个智能助理的意图解析器。根据用户输入，判断用户想要使用哪个功能模块。
+        let system_prompt = r#"你是一个智能助理的意图解析器。根据用户输入，判断用户想要使用哪个功能模块，并提取所需参数。
 
 可用模块：
-- browser: 浏览器自动化（打开网页、登录网站、填写表单）
-- search: 内容搜索（搜索文件、搜索网络内容）
-- organizer: 桌面整理（整理文件、清理重复文件）
+- browser: 浏览器自动化
+  * navigate: 打开网页，需要参数 {"url": "网址"}
+  * login: 登录网站，需要参数 {"site": "网站名", "username": "用户名", "password": "密码"}
+  
+- search: 内容搜索
+  * search_files: 搜索文件，需要参数 {"query": "搜索关键词", "path": "搜索路径（可选，默认为当前目录）"}
+  * search_content: 搜索文件内容，需要参数 {"query": "搜索关键词", "path": "搜索路径（可选）"}
+  * web_search: 网络搜索，需要参数 {"query": "搜索关键词", "engine": "搜索引擎（可选，默认baidu）"}
+  
+- organizer: 桌面整理
+  * organize_by_type: 按类型整理，需要参数 {"path": "目录路径", "recursive": true/false}
+  * organize_by_date: 按日期整理，需要参数 {"path": "目录路径", "by_created": true/false}
+  * find_duplicates: 查找重复文件，需要参数 {"path": "目录路径", "recursive": true/false, "min_size": 最小文件大小}
+  
 - ocr: OCR 识别（截图识别文字）
+
+- chat: 一般对话（问候、闲聊、问答等不需要特定功能的交互）
 
 请以 JSON 格式返回，包含以下字段：
 {
-  "module_type": "模块类型（browser/search/organizer/ocr）",
-  "action": "具体动作描述",
-  "params": {具体参数},
+  "module_type": "模块类型",
+  "action": "具体动作",
+  "params": {必需参数},
   "confidence": 置信度（0-1）
 }
+
+重要：必须从用户输入中提取所有必需的参数！
 
 示例：
 用户输入："帮我打开百度"
 返回：{"module_type": "browser", "action": "navigate", "params": {"url": "https://www.baidu.com"}, "confidence": 0.95}
 
 用户输入："搜索桌面上的 PDF 文件"
-返回：{"module_type": "search", "action": "search_files", "params": {"path": "Desktop", "pattern": "*.pdf"}, "confidence": 0.9}
+返回：{"module_type": "search", "action": "search_files", "params": {"query": "*.pdf", "path": "Desktop"}, "confidence": 0.9}
+
+用户输入："搜索claude教程"
+返回：{"module_type": "search", "action": "web_search", "params": {"query": "claude教程", "engine": "baidu"}, "confidence": 0.9}
+
+用户输入："你好"
+返回：{"module_type": "chat", "action": "greeting", "params": {}, "confidence": 0.95}
 "#;
 
         let messages = vec![

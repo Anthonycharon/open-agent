@@ -61,6 +61,9 @@ impl AgentDispatcher {
                     data: Some(intent.params),
                 })
             }
+            ModuleType::Chat => {
+                self.handle_chat_action(intent).await
+            }
         }
     }
 
@@ -72,9 +75,17 @@ impl AgentDispatcher {
 
         match intent.action.as_str() {
             "navigate" => {
-                let url = intent.params["url"]
-                    .as_str()
-                    .ok_or_else(|| anyhow::anyhow!("缺少 url 参数"))?;
+                let url = match intent.params.get("url").and_then(|v| v.as_str()) {
+                    Some(u) => u,
+                    None => {
+                        return Ok(TaskResult {
+                            task_id,
+                            success: false,
+                            message: "请告诉我要打开哪个网址，例如：\"打开百度\" 或 \"打开 https://www.baidu.com\"".to_string(),
+                            data: Some(intent.params),
+                        });
+                    }
+                };
 
                 browser.navigate(url)?;
 
@@ -86,17 +97,41 @@ impl AgentDispatcher {
                 })
             }
             "login" => {
-                let site = intent.params["site"]
-                    .as_str()
-                    .ok_or_else(|| anyhow::anyhow!("缺少 site 参数"))?;
+                let site = match intent.params.get("site").and_then(|v| v.as_str()) {
+                    Some(s) => s,
+                    None => {
+                        return Ok(TaskResult {
+                            task_id,
+                            success: false,
+                            message: "请告诉我要登录哪个网站，例如：\"登录百度，用户名是xxx，密码是xxx\"".to_string(),
+                            data: Some(intent.params),
+                        });
+                    }
+                };
 
-                let username = intent.params["username"]
-                    .as_str()
-                    .ok_or_else(|| anyhow::anyhow!("缺少 username 参数"))?;
+                let username = match intent.params.get("username").and_then(|v| v.as_str()) {
+                    Some(u) => u,
+                    None => {
+                        return Ok(TaskResult {
+                            task_id,
+                            success: false,
+                            message: "请提供登录用户名".to_string(),
+                            data: Some(intent.params),
+                        });
+                    }
+                };
 
-                let password = intent.params["password"]
-                    .as_str()
-                    .ok_or_else(|| anyhow::anyhow!("缺少 password 参数"))?;
+                let password = match intent.params.get("password").and_then(|v| v.as_str()) {
+                    Some(p) => p,
+                    None => {
+                        return Ok(TaskResult {
+                            task_id,
+                            success: false,
+                            message: "请提供登录密码".to_string(),
+                            data: Some(intent.params),
+                        });
+                    }
+                };
 
                 let credentials = crate::modules::Credentials {
                     username: username.to_string(),
@@ -129,12 +164,20 @@ impl AgentDispatcher {
 
         match intent.action.as_str() {
             "search_files" => {
-                let query = intent.params["query"]
-                    .as_str()
-                    .ok_or_else(|| anyhow::anyhow!("缺少 query 参数"))?;
+                let query = match intent.params.get("query").and_then(|v| v.as_str()) {
+                    Some(q) => q,
+                    None => {
+                        return Ok(TaskResult {
+                            task_id,
+                            success: false,
+                            message: "抱歉，我没有理解您要搜索什么。请明确告诉我搜索关键词，例如：\"搜索桌面上的 PDF 文件\"".to_string(),
+                            data: Some(intent.params),
+                        });
+                    }
+                };
 
-                let path = intent.params["path"]
-                    .as_str()
+                let path = intent.params.get("path")
+                    .and_then(|v| v.as_str())
                     .unwrap_or(".");
 
                 let results = self.search_module.search_files(query, path)?;
@@ -147,12 +190,20 @@ impl AgentDispatcher {
                 })
             }
             "search_content" => {
-                let query = intent.params["query"]
-                    .as_str()
-                    .ok_or_else(|| anyhow::anyhow!("缺少 query 参数"))?;
+                let query = match intent.params.get("query").and_then(|v| v.as_str()) {
+                    Some(q) => q,
+                    None => {
+                        return Ok(TaskResult {
+                            task_id,
+                            success: false,
+                            message: "请告诉我要搜索的内容关键词".to_string(),
+                            data: Some(intent.params),
+                        });
+                    }
+                };
 
-                let path = intent.params["path"]
-                    .as_str()
+                let path = intent.params.get("path")
+                    .and_then(|v| v.as_str())
                     .unwrap_or(".");
 
                 let results = self.search_module.search_content(query, path)?;
@@ -165,12 +216,20 @@ impl AgentDispatcher {
                 })
             }
             "web_search" => {
-                let query = intent.params["query"]
-                    .as_str()
-                    .ok_or_else(|| anyhow::anyhow!("缺少 query 参数"))?;
+                let query = match intent.params.get("query").and_then(|v| v.as_str()) {
+                    Some(q) => q,
+                    None => {
+                        return Ok(TaskResult {
+                            task_id,
+                            success: false,
+                            message: "请告诉我要搜索什么内容".to_string(),
+                            data: Some(intent.params),
+                        });
+                    }
+                };
 
-                let engine_str = intent.params["engine"]
-                    .as_str()
+                let engine_str = intent.params.get("engine")
+                    .and_then(|v| v.as_str())
                     .unwrap_or("baidu");
 
                 let engine = match engine_str.to_lowercase().as_str() {
@@ -273,6 +332,24 @@ impl AgentDispatcher {
                 })
             }
         }
+    }
+
+    /// 处理聊天对话
+    async fn handle_chat_action(&self, intent: Intent) -> Result<TaskResult> {
+        let task_id = uuid::Uuid::new_v4().to_string();
+
+        // 根据不同的聊天动作返回相应的回复
+        let message = match intent.action.as_str() {
+            "greeting" => "你好！我是你的智能助理。我可以帮你：\n• 打开网页和自动登录\n• 搜索文件和网络内容\n• 整理桌面文件\n• OCR 文字识别\n\n有什么我可以帮你的吗？",
+            _ => "我明白了。有什么我可以帮你的吗？",
+        };
+
+        Ok(TaskResult {
+            task_id,
+            success: true,
+            message: message.to_string(),
+            data: Some(intent.params),
+        })
     }
 }
 
