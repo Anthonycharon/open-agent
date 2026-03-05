@@ -36,16 +36,43 @@ impl SearchModule {
     pub fn search_files(&self, query: &str, path: &str) -> Result<Vec<FileInfo>> {
         log::info!("[搜索] 搜索文件: query='{}', path='{}'", query, path);
 
+        // 将通配符模式转换为正则表达式
+        let regex_pattern = if query.contains('*') || query.contains('?') {
+            // 通配符模式：* 匹配任意字符，? 匹配单个字符
+            let escaped = regex::escape(query);
+            escaped
+                .replace(r"\*", ".*")
+                .replace(r"\?", ".")
+        } else {
+            // 普通字符串：作为子串匹配
+            format!(".*{}.*", regex::escape(query))
+        };
+
         // 编译正则表达式
-        let regex = Regex::new(query)
-            .context(format!("无效的正则表达式: {}", query))?;
+        let regex = Regex::new(&regex_pattern)
+            .context(format!("无效的搜索模式: {}", query))?;
 
         let mut results = Vec::new();
         let search_path = if path.is_empty() || path == "." {
             std::env::current_dir()?
         } else {
-            PathBuf::from(path)
+            // 处理特殊路径名称
+            let expanded_path = match path.to_lowercase().as_str() {
+                "desktop" | "桌面" => {
+                    dirs::desktop_dir().unwrap_or_else(|| PathBuf::from(path))
+                }
+                "documents" | "文档" => {
+                    dirs::document_dir().unwrap_or_else(|| PathBuf::from(path))
+                }
+                "downloads" | "下载" => {
+                    dirs::download_dir().unwrap_or_else(|| PathBuf::from(path))
+                }
+                _ => PathBuf::from(path),
+            };
+            expanded_path
         };
+
+        log::info!("[搜索] 实际搜索路径: {:?}", search_path);
 
         // 遍历目录
         for entry in WalkDir::new(&search_path)
@@ -166,46 +193,75 @@ pub struct WebSearchResult {
 }
 
 impl SearchModule {
-    /// 网络搜索
+    /// 网络搜索（使用 Exa API）
     pub async fn web_search(
         &self,
         query: &str,
-        engine: SearchEngine,
+        _engine: SearchEngine,
     ) -> Result<Vec<WebSearchResult>> {
-        log::info!("[搜索] 网络搜索: query='{}', engine={:?}", query, engine);
+        log::info!("[搜索] 使用 Exa 进行网络搜索: query='{}'", query);
 
-        let search_url = match engine {
-            SearchEngine::Google => {
-                format!("https://www.google.com/search?q={}", urlencoding::encode(query))
-            }
-            SearchEngine::Bing => {
-                format!("https://www.bing.com/search?q={}", urlencoding::encode(query))
-            }
-            SearchEngine::Baidu => {
-                format!("https://www.baidu.com/s?wd={}", urlencoding::encode(query))
+        let api_key = match std::env::var("EXA_API_KEY") {
+            Ok(key) if !key.is_empty() => key,
+            _ => {
+                log::warn!("[搜索] 未配置 EXA_API_KEY 环境变量");
+                return Ok(vec![WebSearchResult {
+                    title: "网络搜索需要配置 API Key".to_string(),
+                    url: "https://exa.ai".to_string(),
+                    snippet: "请设置 EXA_API_KEY 环境变量后重启应用。获取 API Key: https://exa.ai".to_string(),
+                }]);
             }
         };
 
-        log::info!("[搜索] 搜索 URL: {}", search_url);
-
-        // 使用 reqwest 获取搜索结果页面
-        let client = reqwest::Client::builder()
-            .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-            .timeout(std::time::Duration::from_secs(10))
-            .build()?;
-
+        let client = reqwest::Client::new();
         let response = client
-            .get(&search_url)
+            .post("https://api.exa.ai/search")
+            .header("Content-Type", "application/json")
+            .header("x-api-key", &api_key)
+            .json(&serde_json::json!({
+                "query": query,
+                "numResults": 8,
+                "type": "auto",
+                "contents": {
+                    "text": {
+                        "maxCharacters": 500
+                    }
+                }
+            }))
             .send()
             .await
-            .context("请求搜索引擎失败")?;
+            .context("Exa API 请求失败")?;
 
-        let html = response.text().await.context("读取响应失败")?;
+        if !response.status().is_success() {
+            let status = response.status();
+            let error_text = response.text().await.unwrap_or_default();
+            log::error!("[搜索] Exa API 返回错误 [{}]: {}", status, error_text);
+            return Ok(vec![WebSearchResult {
+                title: "搜索失败".to_string(),
+                url: "".to_string(),
+                snippet: format!("Exa API 返回错误: {}", status),
+            }]);
+        }
 
-        // 解析搜索结果
-        let results = self.parse_search_results(&html, &engine)?;
+        let result: serde_json::Value = response.json().await
+            .context("解析 Exa 响应失败")?;
 
-        log::info!("[搜索] 找到 {} 个网络搜索结果", results.len());
+        let mut results = Vec::new();
+        if let Some(items) = result["results"].as_array() {
+            for item in items {
+                let title = item["title"].as_str().unwrap_or("无标题").to_string();
+                let url = item["url"].as_str().unwrap_or("").to_string();
+                let snippet = item["text"].as_str().unwrap_or("").to_string();
+
+                results.push(WebSearchResult {
+                    title,
+                    url,
+                    snippet,
+                });
+            }
+        }
+
+        log::info!("[搜索] Exa 返回 {} 个搜索结果", results.len());
         Ok(results)
     }
 
